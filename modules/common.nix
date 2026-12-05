@@ -99,6 +99,9 @@ in
     enable = true;
     package = pkgs.niri;
   };
+  # Umbriel is available from a TTY for Noctalia's compositor shader plugin.
+  programs.umbriel.enable = true;
+
   # niri-flake also starts a KDE polkit agent by default; disable it because
   # Noctalia provides the polkit agent and multiple agents conflict.
   systemd.user.services.niri-flake-polkit.enable = false;

@@ -22,9 +22,9 @@
 #   * The daemon reads /etc/logid.cfg (libconfig format). We materialise that
 #     file from the heredoc below, so editing this Nix file is the only way to
 #     change behavior. Run `rebuild` then `sudo systemctl restart logid`.
-#   * Solaar is enabled through the official `hardware.logitech.wireless`
-#     NixOS module, which also installs `pkgs.logitech-udev-rules` so non-root
-#     users can talk HID++ to the receiver.
+#   * Solaar is enabled through the official `programs.solaar` NixOS module.
+#     `hardware.logitech.wireless` installs `pkgs.logitech-udev-rules` so
+#     non-root users can talk HID++ to the receiver.
 #
 # Why no `services.logiops`? There's no merged NixOS module yet (PRs #167388,
 # #287399 are still open as of nixos-unstable 25.11), so we wire it ourselves.
@@ -508,9 +508,7 @@ in
   # Solaar GUI + canonical udev rules ------------------------------------
   # `hardware.logitech.wireless.enable` installs `pkgs.ltunify` and the
   # `pkgs.logitech-udev-rules` package (so any seated user can talk to
-  # 046d:* receivers via hidraw). `enableGraphical = true` adds Solaar.
-  hardware.logitech.wireless = {
-    enable = true;
-    enableGraphical = true;
-  };
+  # 046d:* receivers via hidraw). `programs.solaar.enable` adds the GUI.
+  hardware.logitech.wireless.enable = true;
+  programs.solaar.enable = true;
 }

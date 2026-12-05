@@ -34,7 +34,7 @@ modules/
   common.nix              shared system config (boot, locale, greetd/Niri login, portals, PipeWire, fwupd, auto-upgrade, ssh, ...)
   programs.nix            system packages + fonts; wraps footage with GDK_BACKEND=x11
   firewall.nix            host-aware firewall (laptop = roaming → SSH and dev ports closed)
-  logiops.nix             Logitech MX Master 4 for Business: patched logiops daemon + heavily-commented /etc/logid.cfg + Solaar (via hardware.logitech.wireless)
+  logiops.nix             Logitech MX Master 4 for Business: patched logiops daemon + heavily-commented /etc/logid.cfg + Solaar (via programs.solaar)
 hosts/
   lenuwu-nix/
     default.nix           ThinkPad E16 Gen 2 AMD specifics
@@ -122,7 +122,7 @@ possible improvements.txt      2026-02-15 review notes (open items)
 - gnome-keyring + greetd/Noctalia PAM integration (`noctalia-lock`) best-effort;
   gvfs is enabled so Nautilus can mount network shares (sftp/smb/ftp/mtp under
   "Other Locations") and back the trash bin (`trash:///`).
-- Logitech MX Master 4 for Business (USB receiver `046d:c548`) is owned by `modules/logiops.nix`: a locally patched `pkgs.logiops` daemon (`logid.service`) reads a hand-written, heavily-commented `/etc/logid.cfg` rendered from a Nix heredoc; `hardware.logitech.wireless.{enable,enableGraphical}` pulls in Solaar + `logitech-udev-rules`. Starter mapping: DPI 1000, smart-shift on, haptics on at strength 60 with battery saving; Haptic Sense Panel/thumbrest tap → `Super+X` (Niri overview), thumbrest drags → Niri focus column/window, smaller gesture button → `Super+D` (Noctalia launcher), wheel-mode button → `Super+F` (Niri maximize column), thumb wheel → `KEY_VOLUMEUP/DOWN` (forwarded to Noctalia by Niri's media-key bindings); thumb buttons (Back/Forward) and the vertical scroll wheel are intentionally undiverted so the kernel `hid-logitech-hidpp` driver handles them natively. Linux has Solaar/logiops access to HAPTIC and force-sensing settings, but Logitech Options+ Actions Ring overlays and per-app haptic plugins are not available natively on this Niri setup. The old `services.keyd` block on the receiver was removed.
+- Logitech MX Master 4 for Business (USB receiver `046d:c548`) is owned by `modules/logiops.nix`: a locally patched `pkgs.logiops` daemon (`logid.service`) reads a hand-written, heavily-commented `/etc/logid.cfg` rendered from a Nix heredoc; `programs.solaar.enable` and `hardware.logitech.wireless.enable` pull in Solaar + `logitech-udev-rules`. Starter mapping: DPI 1000, smart-shift on, haptics on at strength 60 with battery saving; Haptic Sense Panel/thumbrest tap → `Super+X` (Niri overview), thumbrest drags → Niri focus column/window, smaller gesture button → `Super+D` (Noctalia launcher), wheel-mode button → `Super+F` (Niri maximize column), thumb wheel → `KEY_VOLUMEUP/DOWN` (forwarded to Noctalia by Niri's media-key bindings); thumb buttons (Back/Forward) and the vertical scroll wheel are intentionally undiverted so the kernel `hid-logitech-hidpp` driver handles them natively. Linux has Solaar/logiops access to HAPTIC and force-sensing settings, but Logitech Options+ Actions Ring overlays and per-app haptic plugins are not available natively on this Niri setup. The old `services.keyd` block on the receiver was removed.
 - CUPS printing on. PipeWire (alsa + 32-bit + pulse). pulseaudio off, rtkit on.
 - User `krieger` (normal, wheel/networkmanager/video/audio/input/kvm/libvirtd).
 - Firefox enabled. Unfree allowed.
