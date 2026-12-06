@@ -1,5 +1,5 @@
-# Common NixOS configuration shared across all hosts
-{ config, pkgs, lib, inputs, hostname, ... }:
+# NixOS desktop and user-facing services
+{ config, pkgs, lib, ... }:
 
 let
   pywalfoxNativeMessagingHost = pkgs.writeTextDir "lib/mozilla/native-messaging-hosts/pywalfox.json" (
@@ -14,26 +14,9 @@ let
 in
 {
   imports = [
-    ./firewall.nix
     ./logiops.nix
     ./programs.nix
   ];
-
-  # Set hostname from flake
-  networking.hostName = hostname;
-
-  # Bootloader
-  boot.loader.systemd-boot.enable = true;
-  boot.loader.efi.canTouchEfiVariables = true;
-
-  # Enable networking. NordVPN manual profiles use OpenVPN through
-  # NetworkManager, which also makes them visible to Noctalia's VPN widget.
-  networking.networkmanager = {
-    enable = true;
-    plugins = with pkgs; [
-      networkmanager-openvpn
-    ];
-  };
 
   # Firmware updates via LVFS (includes UEFI/BIOS when supported)
   services.fwupd.enable = true;
@@ -67,10 +50,6 @@ in
     LC_TELEPHONE = "de_CH.UTF-8";
     LC_TIME = "de_CH.UTF-8";
   };
-
-  # Keep xserver enabled for shared XKB/libinput plumbing while the desktop
-  # session itself is Wayland-only.
-  services.xserver.enable = true;
 
   # greetd starts Niri directly for krieger, then falls back to a text greeter
   # if that session exits or fails before Noctalia can lock it.
@@ -152,13 +131,10 @@ in
     '';
   };
 
-  # Power management (can be overridden by hosts using TLP)
-  services.power-profiles-daemon.enable = lib.mkDefault true;
-
   # GNOME Keyring for credential storage (used by apps like VS Code, browsers)
   services.gnome.gnome-keyring.enable = true;
-  security.pam.services.greetd.enableGnomeKeyring = true;
-  security.pam.services.noctalia-lock.enableGnomeKeyring = true;
+  # Noctalia's PAM helper uses login, which greetd also includes. The
+  # keyring's NixOS module enables PAM integration for that stack.
 
   # GVFS — backs Nautilus's trash bin (`trash:///`), the remote shares
   # under "Other Locations" (sftp, smb, ftp, mtp, ...), MTP-mounted
@@ -166,15 +142,8 @@ in
   # EOG / Firefox "Save to" dialogs.
   services.gvfs.enable = true;
 
-  # GNOME Boxes (and virt-manager on hp-nix) use libvirt/QEMU.
+  # GNOME Boxes uses libvirt/QEMU.
   virtualisation.libvirtd.enable = true;
-
-  # Configure keymap
-  services.xserver.xkb = {
-    layout = "ch";
-    variant = "";
-  };
-  console.keyMap = "sg";
 
   # Enable CUPS printing
   services.printing.enable = true;
@@ -194,7 +163,6 @@ in
     isNormalUser = true;
     description = "Krieger";
     extraGroups = [ "networkmanager" "wheel" "video" "audio" "input" "kvm" "libvirtd" ];
-    packages = with pkgs; [];
   };
 
   # Firefox
@@ -204,43 +172,4 @@ in
       pywalfoxNativeMessagingHost
     ];
   };
-
-  # Allow unfree packages
-  nixpkgs.config.allowUnfree = true;
-
-  # Enable flakes
-  nix.settings.experimental-features = [ "nix-command" "flakes" ];
-
-  # Nix path
-  nix.nixPath = [ "nixpkgs=/etc/channels/nixpkgs" ];
-
-  # Automatic garbage collection (30 days retention)
-  nix.gc = {
-    automatic = true;
-    dates = "weekly";
-    options = "--delete-older-than 30d";
-  };
-
-  # Optimize nix store
-  nix.settings.auto-optimise-store = true;
-
-  # Enable SSH daemon
-  services.openssh = {
-    enable = true;
-    settings = {
-      PermitRootLogin = "no";
-      PasswordAuthentication = true;  # Set to false after setting up SSH keys
-    };
-  };
-
-  # Automatic system updates
-  system.autoUpgrade = {
-    enable = true;
-    flake = "/home/krieger/CirnOS#${hostname}";
-    dates = "weekly";
-    allowReboot = false;  # Set to true if you want automatic reboots
-  };
-
-  # System state version
-  system.stateVersion = "24.11";
 }

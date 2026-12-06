@@ -1,5 +1,5 @@
 # Home Manager configuration for user krieger
-{ config, pkgs, inputs, hostname, enableGaming, ... }:
+{ pkgs, ... }:
 
 {
   imports = [
@@ -11,8 +11,9 @@
     ./niri.nix
     ./noctalia/noctalia.nix
     ./umbriel.nix
-  ] ++ (if enableGaming then [ ./gaming.nix ./steam-material-theme.nix ] else [])
-    ++ (if builtins.elem hostname [ "hp-nix" "lenuwu-nix" ] then [ ./workspaces-hp.nix ] else []);
+    ./gaming.nix
+    ./steam-material-theme.nix
+  ];
 
   home.username = "krieger";
   home.homeDirectory = "/home/krieger";

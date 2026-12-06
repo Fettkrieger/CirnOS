@@ -2,211 +2,90 @@
 { lib, pkgs, ... }:
 
 let
-  lenuwuWifiPowerPolicy = pkgs.writeShellScript "lenuwu-wifi-power-policy" ''
+  lenuwuPowerPolicy = pkgs.writeShellScript "lenuwu-power-policy" ''
     set -eu
 
-    export PATH=${lib.makeBinPath [
-      pkgs.coreutils
-      pkgs.iw
-      pkgs.tlp-pd
-    ]}
+    export PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.iw pkgs.tlp pkgs.tlp-pd ]}
 
-    # TLP writes its profile state before all profile side effects have fully
-    # settled, so give tlp/tlp-pd a brief moment before applying our override.
+    # TLP can update its profile state before the driver's settings settle.
     sleep 0.2
 
-    profile=$(tlpctl get 2>/dev/null || true)
-    case "$profile" in
-      power-saver)
-        wifi_power_save=on
-        runtime_pm=auto
-        ;;
-      performance|balanced)
-        wifi_power_save=off
-        runtime_pm=on
-        ;;
-      *)
-        wifi_power_save=off
-        runtime_pm=on
-        ;;
-    esac
+    ac_online=0
+    battery_low=0
+    for supply in /sys/class/power_supply/*; do
+      [ -r "$supply/type" ] || continue
+      case "$(cat "$supply/type")" in
+        Mains)
+          if [ -r "$supply/online" ] && [ "$(cat "$supply/online")" = 1 ]; then
+            ac_online=1
+          fi
+          ;;
+        Battery)
+          [ -r "$supply/capacity" ] || continue
+          capacity=$(cat "$supply/capacity")
+          case "$capacity" in
+            ""|*[!0-9]*) ;;
+            *) if [ "$capacity" -le 40 ]; then battery_low=1; fi ;;
+          esac
+          ;;
+      esac
+    done
+
+    if [ "$ac_online" = 1 ]; then
+      power_band=ac
+      target_profile=balanced
+      brightness=100
+    elif [ "$battery_low" = 1 ]; then
+      power_band=battery-low
+      target_profile=power-saver
+      brightness=40
+    else
+      power_band=battery
+      target_profile=balanced
+      brightness=80
+    fi
+
+    state_dir=/run/lenuwu-power-policy
+    mkdir -p "$state_dir"
+    previous_band=$(cat "$state_dir/band" 2>/dev/null || true)
+    if [ "$power_band" != "$previous_band" ]; then
+      touch "$state_dir/profile-pending"
+      for backlight in /sys/class/backlight/*; do
+        [ -r "$backlight/max_brightness" ] || continue
+        [ -w "$backlight/brightness" ] || continue
+        max=$(cat "$backlight/max_brightness")
+        target=$((max * brightness / 100))
+        if [ "$target" -lt 1 ]; then target=1; fi
+        printf '%s\n' "$target" > "$backlight/brightness"
+      done
+      printf '%s\n' "$power_band" > "$state_dir/band"
+    fi
+
+    if [ -f "$state_dir/profile-pending" ] && holds=$(tlpctl list-holds 2>/dev/null) && [ -z "$holds" ]; then
+      # Refresh tlp-pd's selected profile even if TLP already applied it.
+      # tlp-pd restores that selection when the last hold ends.
+      tlpctl set "$target_profile" >/dev/null
+      profile=$target_profile
+      rm "$state_dir/profile-pending"
+    else
+      profile=$(tlpctl get 2>/dev/null || true)
+    fi
+
+    if [ "$profile" = power-saver ]; then
+      wifi_power_save=on
+      runtime_pm=auto
+    else
+      wifi_power_save=off
+      runtime_pm=on
+    fi
 
     for iface_path in /sys/class/net/*; do
-      [ -d "$iface_path" ] || continue
       [ -d "$iface_path/wireless" ] || continue
-
-      iface=''${iface_path##*/}
-      iw dev "$iface" set power_save "$wifi_power_save" >/dev/null 2>&1 || true
-
+      iw dev "''${iface_path##*/}" set power_save "$wifi_power_save" >/dev/null 2>&1 || true
       if [ -w "$iface_path/device/power/control" ]; then
         (printf '%s\n' "$runtime_pm" > "$iface_path/device/power/control") || true
       fi
     done
-  '';
-
-  lenuwuPowerPolicy = pkgs.writeShellScript "lenuwu-power-policy" ''
-    set -eu
-
-    export PATH=${lib.makeBinPath [
-      pkgs.coreutils
-      pkgs.tlp
-      pkgs.tlp-pd
-    ]}
-
-    ac_online=0
-    battery_capacity=
-
-    for supply in /sys/class/power_supply/*; do
-      [ -e "$supply/type" ] || continue
-
-      type=$(cat "$supply/type")
-
-      if [ "$type" = "Battery" ]; then
-        if [ -r "$supply/capacity" ]; then
-          capacity=$(cat "$supply/capacity")
-          case "$capacity" in
-            ""|*[!0-9]*) ;;
-            *)
-              if [ -z "$battery_capacity" ] || [ "$capacity" -lt "$battery_capacity" ]; then
-                battery_capacity=$capacity
-              fi
-              ;;
-          esac
-        fi
-      elif [ -r "$supply/online" ] && [ "$(cat "$supply/online")" = "1" ]; then
-        ac_online=1
-      fi
-    done
-
-    if [ -z "$battery_capacity" ]; then
-      battery_capacity=100
-    fi
-
-    state_dir=/run/lenuwu-power-policy
-    ac_state_file="$state_dir/ac-online"
-    battery_state_file="$state_dir/battery-capacity"
-    profile_state_file="$state_dir/tlp-profile"
-
-    mkdir -p "$state_dir"
-
-    read_state() {
-      file=$1
-      if [ -r "$file" ]; then
-        cat "$file"
-      fi
-    }
-
-    set_brightness_percent() {
-      percent=$1
-
-      for backlight in /sys/class/backlight/*; do
-        [ -r "$backlight/max_brightness" ] || continue
-        [ -w "$backlight/brightness" ] || continue
-
-        max=$(cat "$backlight/max_brightness")
-        case "$max:$percent" in
-          *[!0-9:]*|:|*:|"") continue ;;
-        esac
-
-        target=$((max * percent / 100))
-        if [ "$target" -lt 1 ]; then
-          target=1
-        elif [ "$target" -gt "$max" ]; then
-          target=$max
-        fi
-
-        printf '%s\n' "$target" > "$backlight/brightness"
-      done
-    }
-
-    current_profile=$(tlpctl get 2>/dev/null || true)
-    case "$current_profile" in
-      performance|balanced|power-saver) ;;
-      *) current_profile=unknown ;;
-    esac
-
-    last_ac_online=$(read_state "$ac_state_file" || true)
-    case "$last_ac_online" in
-      0|1) ;;
-      *) last_ac_online= ;;
-    esac
-
-    last_battery_capacity=$(read_state "$battery_state_file" || true)
-    case "$last_battery_capacity" in
-      ""|*[!0-9]*) last_battery_capacity= ;;
-    esac
-
-    last_profile=$(read_state "$profile_state_file" || true)
-    case "$last_profile" in
-      performance|balanced|power-saver|unknown) ;;
-      *) last_profile= ;;
-    esac
-
-    first_run=0
-    if [ -z "$last_ac_online" ] || [ -z "$last_battery_capacity" ] || [ -z "$last_profile" ]; then
-      first_run=1
-    fi
-
-    ac_changed=0
-    if [ -n "$last_ac_online" ] && [ "$last_ac_online" != "$ac_online" ]; then
-      ac_changed=1
-    fi
-
-    battery_changed=0
-    if [ -n "$last_battery_capacity" ] && [ "$last_battery_capacity" != "$battery_capacity" ]; then
-      battery_changed=1
-    fi
-
-    profile_changed=0
-    if [ -n "$last_profile" ] && [ "$last_profile" != "$current_profile" ]; then
-      profile_changed=1
-    fi
-
-    brightness_percent=
-    auto_profile_event=0
-    if [ "$first_run" = "1" ] || [ "$ac_changed" = "1" ] || [ "$battery_changed" = "1" ]; then
-      auto_profile_event=1
-    fi
-
-    holds=$(tlpctl list-holds 2>/dev/null || true)
-
-    if [ "$ac_online" = "1" ]; then
-      profile=balanced
-      if [ "$auto_profile_event" = "1" ]; then
-        brightness_percent=100
-      fi
-    elif [ "$battery_capacity" -le 40 ]; then
-      profile=power-saver
-      if [ "$auto_profile_event" = "1" ]; then
-        brightness_percent=40
-      fi
-    else
-      profile=balanced
-      if [ "$auto_profile_event" = "1" ]; then
-        brightness_percent=80
-      fi
-    fi
-
-    if [ "$auto_profile_event" = "1" ] && [ -z "$holds" ]; then
-      if [ "$current_profile" != "$profile" ]; then
-        tlpctl set "$profile" >/dev/null || tlp "$profile" >/dev/null
-        current_profile=$(tlpctl get 2>/dev/null || printf '%s\n' "$profile")
-      fi
-    fi
-
-    if [ "$profile_changed" = "1" ] && [ "$ac_online" = "0" ] && [ "$current_profile" = "power-saver" ]; then
-      brightness_percent=40
-    fi
-
-    if [ -n "$brightness_percent" ]; then
-      set_brightness_percent "$brightness_percent"
-    fi
-
-    printf '%s\n' "$ac_online" > "$ac_state_file"
-    printf '%s\n' "$battery_capacity" > "$battery_state_file"
-    printf '%s\n' "$current_profile" > "$profile_state_file"
-
-    ${lenuwuWifiPowerPolicy}
   '';
 in
 
@@ -227,11 +106,11 @@ in
   services.power-profiles-daemon.enable = lib.mkForce false;
 
   services.logind.settings.Login = {
-    HandleLidSwitch = "hibernate";
-    HandleLidSwitchExternalPower = "hibernate";
-    HandleLidSwitchDocked = "hibernate";
-    IdleAction = "hibernate";
-    IdleActionSec = "30min";
+    HandleLidSwitch = lib.mkDefault "hibernate";
+    HandleLidSwitchExternalPower = lib.mkDefault "hibernate";
+    HandleLidSwitchDocked = lib.mkDefault "hibernate";
+    # Noctalia tracks Wayland idle and honors application idle inhibitors.
+    IdleAction = "ignore";
   };
 
   systemd.sleep.settings.Sleep = {
@@ -289,29 +168,28 @@ in
   };
 
   systemd.services.lenuwu-power-policy = {
-    description = "Apply lenuwu event-based power profile and brightness policy";
+    description = "Apply ThinkPad power, backlight and Wi-Fi policy";
+    wants = [ "tlp.service" "tlp-pd.service" ];
     after = [ "tlp.service" "tlp-pd.service" ];
-    # tlp.service itself is ordered After=multi-user.target upstream, so
-    # binding this oneshot directly to multi-user.target creates a boot cycle.
-    # The initial run is instead triggered by the boot-time power_supply uevents
-    # below, and later reruns come from the /run/tlp/last_pwr path unit.
+    # Power and wireless uevents start this service without making
+    # multi-user.target wait for TLP.
     serviceConfig = {
       Type = "oneshot";
       ExecStart = lenuwuPowerPolicy;
     };
   };
 
-  systemd.services.lenuwu-wifi-power-policy = {
-    description = "Apply lenuwu Wi-Fi power policy for the active TLP profile";
-    after = [ "tlp.service" "tlp-pd.service" ];
-    serviceConfig = {
-      Type = "oneshot";
-      ExecStart = lenuwuWifiPowerPolicy;
+  systemd.timers.lenuwu-power-policy = {
+    description = "Apply the ThinkPad power policy at boot";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnBootSec = "1s";
+      AccuracySec = "1s";
     };
   };
 
   systemd.paths.lenuwu-power-policy-profile = {
-    description = "Apply lenuwu brightness policy after TLP profile changes";
+    description = "Apply ThinkPad power policy after TLP profile changes";
     wantedBy = [ "multi-user.target" ];
     pathConfig = {
       PathChanged = "/run/tlp/last_pwr";
@@ -319,17 +197,9 @@ in
     };
   };
 
-  systemd.paths.lenuwu-wifi-power-policy = {
-    description = "Re-apply lenuwu Wi-Fi power policy after TLP profile changes";
-    wantedBy = [ "multi-user.target" ];
-    pathConfig = {
-      PathChanged = "/run/tlp/last_pwr";
-      Unit = "lenuwu-wifi-power-policy.service";
-    };
-  };
-
   services.udev.extraRules = ''
-    SUBSYSTEM=="power_supply", RUN+="${pkgs.systemd}/bin/systemctl start --no-block lenuwu-power-policy.service"
+    SUBSYSTEM=="power_supply", ACTION=="add|change", RUN+="${pkgs.systemd}/bin/systemctl start --no-block lenuwu-power-policy.service"
+    SUBSYSTEM=="net", ACTION=="add", ENV{DEVTYPE}=="wlan", RUN+="${pkgs.systemd}/bin/systemctl start --no-block lenuwu-power-policy.service"
   '';
 
   zramSwap = {

@@ -1,4 +1,4 @@
-{ hostname, pkgs, ... }:
+{ pkgs, ... }:
 
 let
   toml = pkgs.formats.toml { };
@@ -12,10 +12,8 @@ in
     };
 
     general.autostart = [ "noctalia" ];
-    environment.NOCTALIA_PAM_SERVICE = "noctalia-lock";
-
     input = {
-      keyboard.layout = if hostname == "lenuwu-nix" then "de" else "ch";
+      keyboard.layout = "de";
       touchpad = {
         tap = true;
         natural_scroll = true;

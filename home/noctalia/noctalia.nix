@@ -3,7 +3,7 @@
 # v5 uses declarative TOML at ~/.config/noctalia/config.toml. Runtime edits made
 # from Noctalia's UI are stored under ~/.local/state/noctalia and are no longer
 # symlinked back into this repository.
-{ config, inputs, pkgs, ... }:
+{ config, inputs, lib, pkgs, ... }:
 
 {
   imports = [
@@ -13,7 +13,9 @@
   programs.noctalia = {
     enable = true;
     systemd.enable = false;
-    package = inputs.noctalia.packages.${pkgs.stdenv.hostPlatform.system}.default;
+    package = inputs.noctalia.packages.${pkgs.stdenv.hostPlatform.system}.default.overrideAttrs (old: {
+      patches = (old.patches or [ ]) ++ [ ./noctalia-passive-keyring-startup.patch ];
+    });
 
     settings = {
       shell = {
@@ -23,6 +25,33 @@
         polkit_agent = true;
         clipboard_auto_paste = "auto";
         avatar_path = "${config.home.homeDirectory}/Pictures/cirnos.gif";
+      };
+
+      lockscreen = {
+        lock_before_suspend = true;
+        transition_duration = lib.mkDefault 1500;
+      };
+
+      idle = {
+        behavior_order = [ "lock" "screen-off" "hibernate" ];
+        behavior = {
+          lock = {
+            action = "lock";
+            timeout = 300;
+            enabled = true;
+          };
+          screen-off = {
+            action = "screen_off";
+            timeout = 600;
+            enabled = true;
+          };
+          hibernate = {
+            action = "command";
+            command = "${pkgs.systemd}/bin/systemctl hibernate";
+            timeout = 1800;
+            enabled = true;
+          };
+        };
       };
 
       theme = {

@@ -3,7 +3,8 @@
 # To switch versions, put factorio-space-age_linux_VERSION.tar.xz in:
 #   /home/krieger/Sync/Factorio Install
 # Then run:
-#   cd ~/CirnOS && scripts/use-factorio-space-age VERSION && rebuild
+#   cd ~/CirnOS && scripts/use-factorio-space-age VERSION
+#   scripts/use-factorio-space-age --run
 {
   enable = true;
   version = "2.1.8";

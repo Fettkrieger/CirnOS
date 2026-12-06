@@ -1,6 +1,10 @@
 # Shell aliases for bash
 { config, ... }:
 
+let
+  repo = "${config.home.homeDirectory}/CirnOS";
+  host = "path:${repo}#lenuwu-nix";
+in
 {
   programs.bash = {
     shellAliases = {
@@ -9,10 +13,10 @@
       la = "ls -A";
       l = "ls -CF";
       
-      # NixOS specific - dynamic hostname detection
-      rebuild = "sudo nixos-rebuild switch --flake path:${config.home.homeDirectory}/CirnOS#$(hostname)";
-      update = "cd ${config.home.homeDirectory}/CirnOS && sudo nix flake update && sudo nixos-rebuild switch --flake path:.#$(hostname)";
-      cleanup = "sudo nix-collect-garbage -d";
+      # Only the system switch needs elevated privileges.
+      rebuild = "nixos-rebuild switch --sudo --flake ${host} --no-update-lock-file";
+      update = "nix flake update --flake path:${repo} && nixos-rebuild switch --sudo --flake ${host} --no-update-lock-file";
+      cleanup = "sudo nix-collect-garbage";
       
       # Git shortcuts for CirnOS
       gaaCirnOS = "cd ${config.home.homeDirectory}/CirnOS && git add .";
@@ -36,6 +40,7 @@
       pp-save = "tlpctl set power-saver";
       steam-perf = "tlpctl launch --profile performance --reason Gaming steam";
       game-perf = "tlpctl launch --profile performance --reason Gaming";
+      build-perf = "tlpctl launch --profile performance --reason CirnOS-build nix build --no-link --no-update-lock-file path:${repo}#nixosConfigurations.lenuwu-nix.config.system.build.toplevel";
 
       # System info
       sysinfo = "fastfetch";

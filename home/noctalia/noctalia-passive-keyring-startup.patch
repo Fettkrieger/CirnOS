@@ -1,0 +1,336 @@
+--- a/src/security/secret_store.h
++++ b/src/security/secret_store.h
+@@ -35,6 +35,11 @@
+ 
+   SecretStoreAttributes secretStoreAttributes(const SecretId& id);
+   bool isValidSecretId(const SecretId& id);
++
++  enum class SecretStoreLookupMode {
++    Passive,
++    Interactive,
++  };
+ 
+   enum class SecretStoreStatus {
+     Success,
+@@ -89,8 +94,9 @@
+     virtual ~SecretStoreBackend() = default;
+ 
+     virtual SecretStoreBackendResult probe(SecretStoreCancellation& cancellation) = 0;
+-    virtual SecretStoreBackendResult
+-    lookup(const SecretStoreAttributes& attributes, SecretStoreCancellation& cancellation) = 0;
++    virtual SecretStoreBackendResult lookup(
++        const SecretStoreAttributes& attributes, SecretStoreCancellation& cancellation, SecretStoreLookupMode mode
++    ) = 0;
+     virtual SecretStoreBackendResult store(
+         const SecretStoreAttributes& attributes, std::span<const std::uint8_t> value, const std::string& label,
+         SecretStoreCancellation& cancellation
+@@ -125,7 +131,9 @@
+     SecretStore(const SecretStore&) = delete;
+     SecretStore& operator=(const SecretStore&) = delete;
+ 
+-    SecretStoreOperation lookup(const SecretId& id, LookupCallback callback);
++    SecretStoreOperation lookup(
++        const SecretId& id, LookupCallback callback, SecretStoreLookupMode mode = SecretStoreLookupMode::Interactive
++    );
+     SecretStoreOperation store(const SecretId& id, SecureBuffer value, std::string label, StatusCallback callback);
+     SecretStoreOperation erase(const SecretId& id, StatusCallback callback);
+     SecretStoreOperation retryAvailabilityCheck(StatusCallback callback = {});
+--- a/src/security/secret_store.cpp
++++ b/src/security/secret_store.cpp
+@@ -226,8 +226,23 @@
+           std::unique_ptr<SecretCollection, void (*)(SecretCollection*)>(rawCollection, [](SecretCollection* value) {
+             g_object_unref(value);
+           });
+-      return secret_collection_get_locked(collection.get()) != 0 ? SecretStoreCollectionState::Locked
+-                                                                 : SecretStoreCollectionState::Unlocked;
++      // GNOME's PAM unlock does not update libsecret's cached Locked property.
++      rawError = nullptr;
++      auto* reply = g_dbus_proxy_call_sync(
++          G_DBUS_PROXY(collection.get()), "org.freedesktop.DBus.Properties.Get",
++          g_variant_new("(ss)", "org.freedesktop.Secret.Collection", "Locked"),
++          G_DBUS_CALL_FLAGS_NONE, -1, cancellable, &rawError
++      );
++      error.reset(rawError);
++      if (reply == nullptr) {
++        return SecretStoreCollectionState::Unknown;
++      }
++      GVariant* value = nullptr;
++      g_variant_get(reply, "(v)", &value);
++      const bool locked = g_variant_get_boolean(value) != 0;
++      g_variant_unref(value);
++      g_variant_unref(reply);
++      return locked ? SecretStoreCollectionState::Locked : SecretStoreCollectionState::Unlocked;
+     }
+ 
+     SecretStoreBackendResult unlockDefaultCollection(GCancellable* cancellable) {
+@@ -325,9 +340,10 @@
+         });
+       }
+ 
+-      SecretStoreBackendResult
+-      lookup(const SecretStoreAttributes& attributes, SecretStoreCancellation& cancellation) override {
+-        return withCancellable(cancellation, [&attributes](GCancellable* cancellable) {
++      SecretStoreBackendResult lookup(
++          const SecretStoreAttributes& attributes, SecretStoreCancellation& cancellation, SecretStoreLookupMode mode
++      ) override {
++        return withCancellable(cancellation, [&attributes, mode](GCancellable* cancellable) -> SecretStoreBackendResult {
+           auto table = makeAttributes(attributes);
+           // KWallet's ksecretd answers GetSecret on a wallet it has not opened yet with an empty secret
+           // instead of an error, and counts each such request toward its "repeated failed attempts"
+@@ -411,6 +427,31 @@
+           if (auto result = loadUnlocked(items, lockedItemFound); result.has_value()) {
+             return std::move(*result);
+           }
++          if (mode == SecretStoreLookupMode::Passive) {
++            const auto collectionState = inspectDefaultCollection(cancellable);
++            if (g_cancellable_is_cancelled(cancellable)) {
++              return cancelledResult();
++            }
++            if (lockedItemFound || collectionState == SecretStoreCollectionState::Locked
++                || collectionState == SecretStoreCollectionState::Missing) {
++              return {
++                  .status = SecretStoreStatus::DeniedOrLocked,
++                  .errorCategory = SecretStoreErrorCategory::Locked,
++                  .defaultCollectionState = collectionState,
++              };
++            }
++            if (collectionState == SecretStoreCollectionState::Unknown) {
++              return {
++                  .status = SecretStoreStatus::Unavailable,
++                  .errorCategory = SecretStoreErrorCategory::ProviderUnavailable,
++              };
++            }
++            return {
++                .status = SecretStoreStatus::NotFound,
++                .errorCategory = SecretStoreErrorCategory::None,
++                .defaultCollectionState = collectionState,
++            };
++          }
+           if (!lockedItemFound) {
+             // No matching item surfaced. A locked default collection cannot be enumerated, so an
+             // empty result there is indistinguishable from "absent" until it is unlocked. Unlock it
+@@ -621,6 +662,7 @@
+       StatusCallback statusCallback;
+       std::shared_ptr<SecretStoreCancellation> cancellation;
+       bool valid = true;
++      SecretStoreLookupMode lookupMode = SecretStoreLookupMode::Interactive;
+     };
+ 
+     struct Completion {
+@@ -742,7 +784,7 @@
+               result = m_backend->probe(*request.cancellation);
+               break;
+             case OperationKind::Lookup:
+-              result = m_backend->lookup(request.attributes, *request.cancellation);
++              result = m_backend->lookup(request.attributes, *request.cancellation, request.lookupMode);
+               break;
+             case OperationKind::Store:
+               result =
+@@ -862,7 +904,8 @@
+ 
+   SecretStore::~SecretStore() = default;
+ 
+-  SecretStoreOperation SecretStore::lookup(const SecretId& id, LookupCallback callback) {
++  SecretStoreOperation
++  SecretStore::lookup(const SecretId& id, LookupCallback callback, SecretStoreLookupMode mode) {
+     auto cancellation = std::make_shared<SecretStoreCancellation>();
+     const bool valid = isValidSecretId(id);
+     return m_impl->enqueue(
+@@ -873,6 +916,7 @@
+             .lookupCallback = std::move(callback),
+             .cancellation = std::move(cancellation),
+             .valid = valid,
++            .lookupMode = mode,
+         }
+     );
+   }
+--- a/src/security/storage_key_provider.h
++++ b/src/security/storage_key_provider.h
+@@ -38,7 +38,7 @@
+     StorageKeyProvider& operator=(const StorageKeyProvider&) = delete;
+ 
+     void configure(StorageKeySource source, std::string keyFile, bool encryptedDataExists);
+-    void retry();
++    void retry(SecretStoreLookupMode mode = SecretStoreLookupMode::Interactive);
+     void resetAfterEncryptedDataCleared(ResetCallback callback);
+     void noteEncryptedDataExists() noexcept { m_encryptedDataExists = true; }
+     void setChangeCallback(ChangeCallback callback);
+@@ -48,7 +48,7 @@
+ 
+   private:
+     void loadKeyFile();
+-    void lookupKey();
++    void lookupKey(SecretStoreLookupMode mode);
+     void createKey();
+     void activateKey(SecureKey key);
+     void setState(StorageKeyState state, bool forceNotify = false);
+--- a/src/security/storage_key_provider.cpp
++++ b/src/security/storage_key_provider.cpp
+@@ -69,11 +69,13 @@
+     if (m_source == StorageKeySource::File) {
+       loadKeyFile();
+     } else {
+-      lookupKey();
+-    }
+-  }
+-
+-  void StorageKeyProvider::retry() {
++      // PAM unlocks the login keyring when the lock screen authenticates.
++      // The session unlock hook retries this lookup when the keyring opens.
++      lookupKey(SecretStoreLookupMode::Passive);
++    }
++  }
++
++  void StorageKeyProvider::retry(SecretStoreLookupMode mode) {
+     m_operation.cancel();
+     finishReset(false);
+     m_masterKey.reset();
+@@ -86,9 +88,9 @@
+       loadKeyFile();
+       return;
+     }
+-    m_operation = m_secretStore.retryAvailabilityCheck([this](SecretStoreStatus status) {
++    m_operation = m_secretStore.retryAvailabilityCheck([this, mode](SecretStoreStatus status) {
+       if (status == SecretStoreStatus::Success) {
+-        lookupKey();
++        lookupKey(mode);
+       } else {
+         setState(stateForSecretStoreStatus(status));
+       }
+@@ -214,31 +216,35 @@
+     activateKey(std::move(*key));
+   }
+ 
+-  void StorageKeyProvider::lookupKey() {
++  void StorageKeyProvider::lookupKey(SecretStoreLookupMode mode) {
+     setState(StorageKeyState::Opening);
+-    m_operation = m_secretStore.lookup(kStorageMasterKeyId, [this](SecretStoreStatus status, SecureBuffer value) {
+-      if (status == SecretStoreStatus::Success) {
+-        const std::size_t size = value.size();
+-        auto key = SecureKey::fromBuffer(std::move(value));
+-        if (!key.has_value()) {
+-          kLog.warn("storage master key has an invalid size ({} bytes)", size);
+-          setState(StorageKeyState::BackendError);
+-          return;
+-        }
+-        activateKey(std::move(*key));
+-        return;
+-      }
+-      if (status == SecretStoreStatus::NotFound) {
+-        if (m_encryptedDataExists) {
+-          kLog.warn("encrypted cache/history exists, but its storage master key is missing");
+-          setState(StorageKeyState::MissingKey);
+-        } else {
+-          createKey();
+-        }
+-        return;
+-      }
+-      setState(stateForSecretStoreStatus(status));
+-    });
++    m_operation = m_secretStore.lookup(
++        kStorageMasterKeyId,
++        [this](SecretStoreStatus status, SecureBuffer value) {
++          if (status == SecretStoreStatus::Success) {
++            const std::size_t size = value.size();
++            auto key = SecureKey::fromBuffer(std::move(value));
++            if (!key.has_value()) {
++              kLog.warn("storage master key has an invalid size ({} bytes)", size);
++              setState(StorageKeyState::BackendError);
++              return;
++            }
++            activateKey(std::move(*key));
++            return;
++          }
++          if (status == SecretStoreStatus::NotFound) {
++            if (m_encryptedDataExists) {
++              kLog.warn("encrypted cache/history exists, but its storage master key is missing");
++              setState(StorageKeyState::MissingKey);
++            } else {
++              createKey();
++            }
++            return;
++          }
++          setState(stateForSecretStoreStatus(status));
++        },
++        mode
++    );
+   }
+ 
+   void StorageKeyProvider::createKey() {
+--- a/src/app/application_services.cpp
++++ b/src/app/application_services.cpp
+@@ -387,7 +387,7 @@
+           || (storageKeyState == security::StorageKeyState::DeniedOrLocked && defaultCollectionUnlocked))) {
+     m_storageKeyAutoRetried = true;
+     kLog.info("secret service is running; reopening encrypted storage");
+-    DeferredCall::callLater([this] { m_storageKeyProvider.retry(); });
++    DeferredCall::callLater([this] { m_storageKeyProvider.retry(security::SecretStoreLookupMode::Passive); });
+   } else if (!m_storageKeyAutoRetried && storageKeyState == security::StorageKeyState::DeniedOrLocked) {
+     onSecretServiceCollectionChanged();
+   }
+--- a/tests/secret_store_test.cpp
++++ b/tests/secret_store_test.cpp
+@@ -45,7 +45,8 @@
+     }
+ 
+     SecretStoreBackendResult lookup(
+-        const security::SecretStoreAttributes& attributes, security::SecretStoreCancellation& cancellation
++        const security::SecretStoreAttributes& attributes, security::SecretStoreCancellation& cancellation,
++        security::SecretStoreLookupMode
+     ) override {
+       recordAttributes(attributes);
+       if (auto forced = prepare(cancellation)) {
+--- a/tests/calendar_credential_store_test.cpp
++++ b/tests/calendar_credential_store_test.cpp
+@@ -81,8 +81,10 @@
+   public:
+     SecretStoreBackendResult probe(security::SecretStoreCancellation&) override { return success(); }
+ 
+-    SecretStoreBackendResult
+-    lookup(const security::SecretStoreAttributes& attributes, security::SecretStoreCancellation&) override {
++    SecretStoreBackendResult lookup(
++        const security::SecretStoreAttributes& attributes, security::SecretStoreCancellation&,
++        security::SecretStoreLookupMode
++    ) override {
+       std::scoped_lock lock(m_mutex);
+       ++m_calls;
+       if (m_lookupStatus.has_value()) {
+--- a/tests/clipboard_service_test.cpp
++++ b/tests/clipboard_service_test.cpp
+@@ -26,8 +26,9 @@
+   public:
+     security::SecretStoreBackendResult probe(security::SecretStoreCancellation&) override { return unavailable(); }
+ 
+-    security::SecretStoreBackendResult
+-    lookup(const security::SecretStoreAttributes&, security::SecretStoreCancellation&) override {
++    security::SecretStoreBackendResult lookup(
++        const security::SecretStoreAttributes&, security::SecretStoreCancellation&, security::SecretStoreLookupMode
++    ) override {
+       return unavailable();
+     }
+ 
+--- a/tests/clipboard_storage_permissions_test.cpp
++++ b/tests/clipboard_storage_permissions_test.cpp
+@@ -75,8 +75,9 @@
+       };
+     }
+ 
+-    SecretStoreBackendResult
+-    lookup(const security::SecretStoreAttributes& attributes, security::SecretStoreCancellation&) override {
++    SecretStoreBackendResult lookup(
++        const security::SecretStoreAttributes& attributes, security::SecretStoreCancellation&, security::SecretStoreLookupMode
++    ) override {
+       std::scoped_lock lock(m_mutex);
+       ++m_lookupCount;
+       if (m_lookupStatus.has_value()) {
+--- a/src/app/application_ui.cpp
++++ b/src/app/application_ui.cpp
+@@ -377,6 +377,8 @@
+         m_idleManager.setSessionLocked(false);
+         m_screenTimeService.setSessionLocked(false);
+         m_hookManager.fire(HookKind::SessionUnlocked);
++        // PAM can unlock the login keyring without a Secret Service collection signal.
++        onSecretServiceCollectionChanged();
+         releaseSleepDelayInhibitIfPending();
+         requestAllSurfacesRedraw();
+         // The bar skipped ticks while locked; refresh it now rather than at the next minute.

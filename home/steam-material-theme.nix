@@ -88,15 +88,6 @@ let
       ${pkgs.coreutils}/bin/mv "$tmp" "$config_file"
     fi
   '';
-
-  restartSteam = pkgs.writeShellScript "restart-steam-after-millennium" ''
-    set -eu
-    if ${pkgs.procps}/bin/pgrep -x steam >/dev/null 2>&1; then
-      echo "steam-matugen: shutting down Steam for Millennium/Material-Theme apply..." >&2
-      ${pkgs.steam}/bin/steam -shutdown || true
-      sleep 2
-    fi
-  '';
 in
 {
   # Noctalia spawns `steam` when the window is closed but Steam stays in the tray;
@@ -120,9 +111,6 @@ in
     '';
     configureMillenniumMaterialTheme = lib.hm.dag.entryAfter [ "syncSteamMaterialTheme" ] ''
       $DRY_RUN_CMD ${configureMillennium}
-    '';
-    restartSteamAfterMillennium = lib.hm.dag.entryAfter [ "configureMillenniumMaterialTheme" ] ''
-      $DRY_RUN_CMD ${restartSteam}
     '';
   };
 }

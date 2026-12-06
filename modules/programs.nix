@@ -11,9 +11,6 @@
     corefonts  # Windows fonts (Arial, Times, etc.) - needed for Steam/Proton games
   ];
 
-  # Chromium browser
-  programs.chromium.enable = true;
-
   # Keychron keyboard WebHID access (for launcher.keychron.com)
   services.udev.extraRules = ''
     # Keychron keyboards - allow WebHID access
@@ -49,7 +46,7 @@
     # Nautilus is the user's file manager. The trash backend
     # (`trash:///` URL, restore + empty-trash context entries) is
     # provided by `gvfs` which is enabled at the system level in
-    # modules/common.nix; gvfs also implements the network protocols
+    # modules/desktop.nix; gvfs also implements the network protocols
     # (sftp, smb, mtp, ftp, ...) Nautilus exposes under "Other
     # Locations". Modern Nautilus has built-in archive extract
     # (right-click -> Extract Here) via gnome-autoar, so file-roller
@@ -68,7 +65,7 @@
     dosfstools                        #FAT formatting for Disks (replaces gparted-full exfat/fat tooling)
     exfatprogs                        #exFAT formatting for Disks
     gnome-system-monitor              #GNOME System Monitor (org.gnome.SystemMonitor.desktop)
-    gnome-boxes                       #GNOME Boxes VMs (org.gnome.Boxes.desktop; needs libvirtd in common.nix)
+    gnome-boxes                       #GNOME Boxes VMs (libvirtd enabled in desktop.nix)
     bella                             #color picker
     gradia                            #screenshot editor
     switcheroo                        #image compressor/converter

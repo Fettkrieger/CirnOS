@@ -6,6 +6,7 @@ usage() {
 Usage:
   scripts/use-factorio-space-age VERSION
   scripts/use-factorio-space-age VERSION --file /path/to/factorio-space-age_linux_VERSION.tar.xz
+  scripts/use-factorio-space-age --run [-- GAME_ARGS...]
   scripts/use-factorio-space-age --disable
 
 Default installer directory:
@@ -14,7 +15,7 @@ Default installer directory:
 Future version workflow:
   1. Put factorio-space-age_linux_VERSION.tar.xz in ~/Sync/Factorio Install
   2. Run: cd ~/CirnOS && scripts/use-factorio-space-age VERSION
-  3. Run: rebuild
+  3. Run: scripts/use-factorio-space-age --run
 EOF
 }
 
@@ -24,6 +25,61 @@ install_dir="${FACTORIO_INSTALL_DIR:-$HOME/Sync/Factorio Install}"
 version=
 tarball=
 disable=false
+
+if [[ ${1:-} == --run ]]; then
+  shift
+  if [[ ${1:-} == -- ]]; then shift; fi
+
+  metadata=$(nix eval --json --file "$config_file")
+  if ! jq -e '.enable' <<<"$metadata" >/dev/null; then
+    echo "Factorio Space Age is disabled. Select a version with scripts/use-factorio-space-age VERSION." >&2
+    exit 1
+  fi
+
+  # Keep the source and game alive during the build and run, including if a
+  # scheduled garbage collection starts while the game is open.
+  run_dir=$(mktemp -d)
+  cleanup_run_dir() {
+    for link in "$run_dir/game" "$run_dir/source"; do
+      if [[ -L "$link" ]]; then unlink -- "$link"; fi
+    done
+    rmdir -- "$run_dir"
+  }
+  trap cleanup_run_dir EXIT
+  installable="path:$repo_root#factorio-space-age"
+
+  if ! game_path=$(nix path-info --offline --no-update-lock-file "$installable" 2>/dev/null) ||
+    ! nix-store --realise "$game_path" --add-root "$run_dir/game" >/dev/null; then
+    expected_path=$(nix eval --raw --no-update-lock-file "$installable.src.outPath")
+    if ! nix path-info --offline "$expected_path" >/dev/null 2>&1; then
+      tarball=$(jq -r '.installPath' <<<"$metadata")
+      if [[ ! -f "$tarball" ]]; then
+        version=$(jq -r '.version' <<<"$metadata")
+        tarball="$install_dir/factorio-space-age_linux_$version.tar.xz"
+      fi
+      if [[ ! -f "$tarball" ]]; then
+        printf 'Factorio installer is missing: %s\nRestore it from Syncthing or select it again with VERSION --file PATH.\n' "$tarball" >&2
+        exit 1
+      fi
+      expected_hash=$(jq -r '.sriHash' <<<"$metadata")
+      if [[ $(nix hash file --sri --type sha256 "$tarball") != "$expected_hash" ]]; then
+        printf 'Factorio installer has the wrong SHA-256: %s\n' "$tarball" >&2
+        exit 1
+      fi
+      store_name=$(jq -r '.storeName' <<<"$metadata")
+      restored=$(nix store add --mode flat --hash-algo sha256 --name "$store_name" "$tarball")
+      if [[ "$restored" != "$expected_path" ]]; then
+        printf 'Factorio installer did not match expected store path %s\n' "$expected_path" >&2
+        exit 1
+      fi
+    fi
+    nix-store --realise "$expected_path" --add-root "$run_dir/source" >/dev/null
+    nix build --no-update-lock-file "$installable" --out-link "$run_dir/game"
+  fi
+
+  "$run_dir/game/bin/factorio" "$@"
+  exit
+fi
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -84,7 +140,8 @@ write_config() {
 # To switch versions, put factorio-space-age_linux_VERSION.tar.xz in:
 #   /home/krieger/Sync/Factorio Install
 # Then run:
-#   cd ~/CirnOS && scripts/use-factorio-space-age VERSION && rebuild
+#   cd ~/CirnOS && scripts/use-factorio-space-age VERSION
+#   scripts/use-factorio-space-age --run
 {
   enable = ${enable};
   version = "$(nix_escape "$cfg_version")";
@@ -105,7 +162,7 @@ if [[ "$disable" == true ]]; then
   fi
 
   write_config false "" "" "" "" "" ""
-  echo "Factorio Space Age disabled. Run: rebuild"
+  echo "Factorio Space Age disabled."
   exit 0
 fi
 
@@ -143,4 +200,4 @@ echo "Installer: $real_tarball"
 echo "Store path: $src_store_path"
 echo "Hash: $sri_hash"
 echo
-echo "Run: rebuild"
+echo "Run: scripts/use-factorio-space-age --run"

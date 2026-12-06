@@ -1,23 +1,15 @@
 # Niri compositor configuration
-{ lib, pkgs, hostname, ... }:
+{ lib, pkgs, ... }:
 
 let
-  isLenuwu = hostname == "lenuwu-nix";
-
   waylandEnvironment = {
     "NIXOS_OZONE_WL" = "1";
     "ELECTRON_OZONE_PLATFORM_HINT" = "wayland";
     "MOZ_ENABLE_WAYLAND" = "1";
-    "NOCTALIA_PAM_SERVICE" = "noctalia-lock";
     "QT_QPA_PLATFORM" = "wayland";
     "QT_QPA_PLATFORMTHEME" = "gtk3";
     "SDL_VIDEODRIVER" = "wayland";
     "GDK_BACKEND" = "wayland";
-  } // lib.optionalAttrs (!isLenuwu) {
-    "LIBVA_DRIVER_NAME" = "nvidia";
-    "GBM_BACKEND" = "nvidia-drm";
-    "__GLX_VENDOR_LIBRARY_NAME" = "nvidia";
-    "WLR_NO_HARDWARE_CURSORS" = "1";
   };
 
   laptopOutputs = {
@@ -33,52 +25,6 @@ let
         y = 0;
       };
       focus-at-startup = true;
-    };
-  };
-
-  dockOutputs = {
-    "DP-5" = {
-      mode = {
-        width = 2560;
-        height = 1440;
-        refresh = 155.000;
-      };
-      scale = 1.0;
-      transform = {
-        rotation = 90;  # Rotated left (vertical)
-      };
-      position = {
-        x = 0;
-        y = 0;
-      };
-      variable-refresh-rate = true;
-    };
-    "DP-4" = {
-      mode = {
-        width = 2560;
-        height = 1440;
-        refresh = 179.952;
-      };
-      scale = 1.0;
-      position = {
-        x = 1440;  # After vertical monitor (1440 wide when rotated)
-        y = 810;   # Centered vertically (2560-1440)/2
-      };
-      variable-refresh-rate = true;
-      focus-at-startup = true;  # Start with cursor/focus on this monitor
-    };
-    "DP-6" = {
-      mode = {
-        width = 2560;
-        height = 1440;
-        refresh = 155.000;
-      };
-      scale = 1.0;
-      position = {
-        x = 4000;  # After DP-4 (1440 + 2560)
-        y = 810;   # Aligned with center monitor
-      };
-      variable-refresh-rate = true;
     };
   };
 
@@ -108,243 +54,54 @@ let
   internalPointerToggle = pkgs.writeShellScriptBin "niri-toggle-internal-pointer" ''
     set -eu
 
-    config_home="''${XDG_CONFIG_HOME:-''${HOME:-/home/krieger}/.config}"
-    config_file="$config_home/niri/config.kdl"
+    niri="${lib.getExe pkgs.niri}"
+    base="''${XDG_CONFIG_HOME:-$HOME/.config}/niri/config.kdl"
+    runtime="''${XDG_RUNTIME_DIR:?Niri session runtime directory required}/niri"
+    socket="''${NIRI_SOCKET:?Niri IPC socket required}"
+    override="$runtime/''${socket##*/}-internal-pointers.kdl"
 
     notify() {
       ${pkgs.libnotify}/bin/notify-send "Niri" "$1" >/dev/null 2>&1 || true
     }
 
-    if [ ! -f "$config_file" ]; then
-      notify "Internal pointer toggle failed: Niri config not found"
+    mkdir -p -m 700 "$runtime"
+    exec 9>"$override.lock"
+    ${pkgs.util-linux}/bin/flock 9
+
+    if [ -f "$override" ]; then
+      if "$niri" msg action load-config-file --path "$base"; then
+        rm -f -- "$override"
+        notify "Internal pointers enabled"
+      else
+        notify "Could not restore the Niri configuration"
+        exit 1
+      fi
+      exit 0
+    fi
+
+    tmp=$(mktemp "$runtime/internal-pointers.XXXXXX")
+    trap 'rm -f -- "$tmp"' EXIT
+    quoted_base=$(${lib.getExe pkgs.jq} -n --arg path "$base" '$path')
+    printf 'include %s\ninput { touchpad { off; }; trackpoint { off; }; }\n' "$quoted_base" > "$tmp"
+
+    if ! "$niri" validate -c "$tmp"; then
+      notify "Internal pointer configuration is invalid"
       exit 1
     fi
 
-    action="$(
-      ${pkgs.gawk}/bin/awk '
-        function trim(s) {
-          sub(/^[ \t]+/, "", s)
-          sub(/[ \t]+$/, "", s)
-          return s
-        }
-
-        function brace_delta(s,    open_count, close_count, i, ch) {
-          open_count = 0
-          close_count = 0
-
-          for (i = 1; i <= length(s); i++) {
-            ch = substr(s, i, 1)
-
-            if (ch == "{") {
-              open_count++
-            } else if (ch == "}") {
-              close_count++
-            }
-          }
-
-          return open_count - close_count
-        }
-
-        BEGIN {
-          depth = 0
-        }
-
-        {
-          line = $0
-          stripped = trim(line)
-          previous_depth = depth
-
-          if (!in_input && stripped ~ /^input[ \t]*\{/) {
-            in_input = 1
-            input_depth = previous_depth + brace_delta(line)
-          } else if (in_input && !in_target && previous_depth == input_depth && stripped ~ /^(touchpad|trackpoint)[ \t]*\{/) {
-            target = stripped
-            sub(/[ \t]*\{.*/, "", target)
-            seen[target] = 1
-            in_target = 1
-            target_depth = previous_depth + brace_delta(line)
-          } else if (in_target && previous_depth == target_depth && stripped == "off") {
-            has_off[target] = 1
-          }
-
-          depth += brace_delta(line)
-
-          if (in_target && depth < target_depth) {
-            in_target = 0
-            target = ""
-          }
-
-          if (in_input && depth < input_depth) {
-            in_input = 0
-          }
-        }
-
-        END {
-          if (seen["touchpad"] && seen["trackpoint"] && has_off["touchpad"] && has_off["trackpoint"]) {
-            print "enable"
-          } else {
-            print "disable"
-          }
-        }
-      ' "$config_file"
-    )"
-
-    tmp="$(${pkgs.coreutils}/bin/mktemp)"
-    trap '${pkgs.coreutils}/bin/rm -f "$tmp"' EXIT
-
-    ${pkgs.gawk}/bin/awk -v action="$action" '
-      function trim(s) {
-        sub(/^[ \t]+/, "", s)
-        sub(/[ \t]+$/, "", s)
-        return s
-      }
-
-      function indent_of(s) {
-        match(s, /^[ \t]*/)
-        return substr(s, RSTART, RLENGTH)
-      }
-
-      function brace_delta(s,    open_count, close_count, i, ch) {
-        open_count = 0
-        close_count = 0
-
-        for (i = 1; i <= length(s); i++) {
-          ch = substr(s, i, 1)
-
-          if (ch == "{") {
-            open_count++
-          } else if (ch == "}") {
-            close_count++
-          }
-        }
-
-        return open_count - close_count
-      }
-
-      function print_missing_target(name) {
-        print input_indent "    " name " {"
-        print input_indent "        off"
-        print input_indent "    }"
-      }
-
-      BEGIN {
-        depth = 0
-      }
-
-      {
-        line = $0
-        stripped = trim(line)
-        previous_depth = depth
-
-        if (!in_input && stripped ~ /^input[ \t]*\{/) {
-          in_input = 1
-          input_indent = indent_of(line)
-          input_depth = previous_depth + brace_delta(line)
-          print line
-          depth += brace_delta(line)
-          next
-        }
-
-        if (in_input && !in_target && previous_depth == input_depth && stripped ~ /^(touchpad|trackpoint)[ \t]*\{/) {
-          target = stripped
-          sub(/[ \t]*\{.*/, "", target)
-          seen[target] = 1
-          target_indent = indent_of(line)
-          target_has_off = 0
-          in_target = 1
-          target_depth = previous_depth + brace_delta(line)
-          print line
-          depth += brace_delta(line)
-          next
-        }
-
-        if (in_target && previous_depth == target_depth && stripped == "off") {
-          target_has_off = 1
-
-          if (action == "enable") {
-            depth += brace_delta(line)
-            next
-          }
-        }
-
-        if (in_target && previous_depth == target_depth && stripped ~ /^\}/) {
-          if (action == "disable" && !target_has_off) {
-            print target_indent "    off"
-          }
-
-          print line
-          depth += brace_delta(line)
-
-          if (depth < target_depth) {
-            in_target = 0
-            target = ""
-          }
-
-          next
-        }
-
-        if (in_input && !in_target && previous_depth == input_depth && stripped ~ /^\}/) {
-          if (action == "disable") {
-            if (!seen["touchpad"]) {
-              print_missing_target("touchpad")
-            }
-
-            if (!seen["trackpoint"]) {
-              print_missing_target("trackpoint")
-            }
-          }
-
-          print line
-          depth += brace_delta(line)
-
-          if (depth < input_depth) {
-            in_input = 0
-          }
-
-          next
-        }
-
-        print line
-        depth += brace_delta(line)
-
-        if (in_target && depth < target_depth) {
-          in_target = 0
-          target = ""
-        }
-
-        if (in_input && depth < input_depth) {
-          in_input = 0
-        }
-      }
-    ' "$config_file" > "$tmp"
-
-    if ! ${lib.getExe pkgs.niri} validate -c "$tmp" >/dev/null 2>&1; then
-      notify "Internal pointer toggle failed: generated config is invalid"
-      exit 1
-    fi
-
-    ${pkgs.coreutils}/bin/mv "$tmp" "$config_file"
-    trap - EXIT
-
-    runtime_dir="''${XDG_RUNTIME_DIR:-/run/user/$(${pkgs.coreutils}/bin/id -u)}"
-    socket="$(${pkgs.findutils}/bin/find "$runtime_dir" -maxdepth 1 -type s -name 'niri*.sock' | ${pkgs.coreutils}/bin/head -n 1 || true)"
-
-    if [ -n "$socket" ]; then
-      NIRI_SOCKET="$socket" ${lib.getExe pkgs.niri} msg action load-config-file >/dev/null 2>&1 || true
-    fi
-
-    if [ "$action" = "disable" ]; then
+    mv -- "$tmp" "$override"
+    if "$niri" msg action load-config-file --path "$override"; then
       notify "Internal pointers disabled"
     else
-      notify "Internal pointers enabled"
+      rm -f -- "$override"
+      notify "Could not load the internal pointer configuration"
+      exit 1
     fi
   '';
 in
 
 {
-  # The old Noctalia v4 live focus-ring service intentionally kept this file
-  # writable. After moving back to HM-managed static Niri config, overwrite any
-  # leftover runtime-mutated file instead of tripping on stale config.kdl.backup.
+  # Replace the legacy runtime-written file during migration to the overlay.
   xdg.configFile."niri-config".force = true;
 
   # Niri packages and tools
@@ -375,7 +132,6 @@ in
       spawn-at-startup = [
         { command = [ "noctalia" ]; }
         { command = [ "${noctaliaLockOnStartup}/bin/noctalia-lock-on-startup" ]; }
-        { command = [ "xwayland-satellite" ]; }
         {
           command = [
             "ghostty"
@@ -386,13 +142,18 @@ in
       ];
 
       # === Monitor Configuration ===
-      outputs = if isLenuwu then laptopOutputs else dockOutputs;
+      outputs = laptopOutputs;
+      workspaces = {
+        A = { };
+        B = { };
+        C = { };
+      };
 
       # === Input Configuration ===
       input = {
         keyboard = {
           xkb = {
-            layout = if hostname == "lenuwu-nix" then "de" else "ch";
+            layout = "de";
           };
         };
         mouse = {
@@ -408,7 +169,7 @@ in
           enable = false;
           max-scroll-amount = "0%";
         };
-      } // lib.optionalAttrs isLenuwu {
+
         # Trackpoint is separate from `mouse` in Niri; defaults use accel-speed 0.2.
         trackpoint = {
           accel-profile = "flat";
@@ -579,7 +340,7 @@ in
         # === System ===
         "Super+Escape".action.spawn = ["noctalia" "msg" "session" "lock"];
         "Super+Shift+E".action.quit = [];
-        "Super+Shift+R".action.spawn = ["sh" "-c" "niri msg action reload-config"];
+        "Super+Shift+R".action.spawn = [ "niri" "msg" "action" "load-config-file" ];
         
         # === Media Keys ===
         "XF86AudioRaiseVolume".action.spawn = ["noctalia" "msg" "volume-up"];
